@@ -493,6 +493,34 @@ let parse_string (xml : Xml.xml) = XMLRPC.From.string xml
 
 let parse_unit (xml : Xml.xml) = XMLRPC.From.nil xml
 
+let parse_bool (xml : Xml.xml) =
+  rethrow_parse_failures (Xml.to_string_fmt xml) (fun () ->
+      XMLRPC.From.boolean xml
+  )
+
+(* Used for vdi_mirror_stat. A negative or missing progress means the backend
+   does not know it. The progress may be sent as a double or as an integer. *)
+let parse_mirror_status (xml : Xml.xml) =
+  rethrow_parse_failures (Xml.to_string_fmt xml) (fun () ->
+      let info = XMLRPC.From.structure xml in
+      let failed = XMLRPC.From.boolean (safe_assoc "failed" info) in
+      let complete = XMLRPC.From.boolean (safe_assoc "complete" info) in
+      let progress =
+        Option.bind (List.assoc_opt "progress" info) (fun p ->
+            let p =
+              try XMLRPC.From.double p
+              with XMLRPC.RunTimeTypeError _ ->
+                Int32.to_float (XMLRPC.From.int p)
+            in
+            if p >= 0. then
+              Some p
+            else
+              None
+        )
+      in
+      Storage_interface.Mirror.{failed; complete; progress}
+  )
+
 let parse_attach_result (xml : Xml.xml) =
   rethrow_parse_failures (Xml.to_string_fmt xml) (fun () ->
       let info = XMLRPC.From.structure xml in

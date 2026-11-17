@@ -43,6 +43,9 @@ module Feature = struct
     | Vdi_detach
     | Vdi_mirror
     | Vdi_mirror_in
+    | Vdi_mirror_nbd
+        (** The backend implements the vdi_mirror* operations, mirroring
+            the VDIs it serves itself over NBD *)
     | Vdi_clone
     | Vdi_snapshot
     | Vdi_resize
@@ -85,6 +88,7 @@ module Feature = struct
     ; ("VDI_DETACH", Vdi_detach)
     ; ("VDI_MIRROR", Vdi_mirror)
     ; ("VDI_MIRROR_IN", Vdi_mirror_in)
+    ; ("VDI_MIRROR_NBD", Vdi_mirror_nbd)
     ; ("VDI_RESIZE", Vdi_resize)
     ; ("VDI_RESIZE_ONLINE", Vdi_resize_online)
     ; ("VDI_CLONE", Vdi_clone)

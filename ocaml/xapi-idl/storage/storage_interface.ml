@@ -1154,6 +1154,28 @@ module StorageAPI (R : RPC) = struct
         @-> returning status_p err
         )
 
+    (** [mirror_supported dbg sr vdi] tells whether the backend mirrors [vdi]
+      itself, in which case [mirror], [stat] and [cancel] may be used for it.
+      The answer is the same for every VDI in a snapshot tree, and does not
+      change for a VDI while the backend serving it stays the same. *)
+    let mirror_supported =
+      let result_p = Param.mk ~name:"result" Types.bool in
+      declare "DATA.mirror_supported" []
+        (dbg_p @-> sr_p @-> vdi_p @-> returning result_p err)
+
+    (** [cancel dbg sr vdi vm operation] stops a job started by [mirror]. It
+      returns once the job no longer writes to its target, whose content is
+      then undefined. Cancelling an unknown or finished job succeeds. *)
+    let cancel =
+      declare "DATA.cancel" []
+        (dbg_p
+        @-> sr_p
+        @-> vdi_p
+        @-> vm_p
+        @-> operation_p
+        @-> returning unit_p err
+        )
+
     (** [import_activate dbg dp sr vdi vm] returns a server socket address to 
       which a fd can be passed via SCM_RIGHTS for mirroring purposes.*)
     let import_activate =
@@ -1783,6 +1805,17 @@ module type Server_impl = sig
       -> key:operation
       -> status
 
+    val mirror_supported : context -> dbg:debug_info -> sr:sr -> vdi:vdi -> bool
+
+    val cancel :
+         context
+      -> dbg:debug_info
+      -> sr:sr
+      -> vdi:vdi
+      -> vm:vm
+      -> key:operation
+      -> unit
+
     val import_activate :
          context
       -> dbg:debug_info
@@ -2048,6 +2081,12 @@ module Server (Impl : Server_impl) () = struct
     ) ;
     S.DATA.MIRROR.list (fun dbg -> Impl.DATA.MIRROR.list () ~dbg) ;
     S.DATA.MIRROR.stat (fun dbg id -> Impl.DATA.MIRROR.stat () ~dbg ~id) ;
+    S.DATA.mirror_supported (fun dbg sr vdi ->
+        Impl.DATA.mirror_supported () ~dbg ~sr ~vdi
+    ) ;
+    S.DATA.cancel (fun dbg sr vdi vm key ->
+        Impl.DATA.cancel () ~dbg ~sr ~vdi ~vm ~key
+    ) ;
     S.DATA.import_activate (fun dbg dp sr vdi vm ->
         Impl.DATA.import_activate () ~dbg ~dp ~sr ~vdi ~vm
     ) ;

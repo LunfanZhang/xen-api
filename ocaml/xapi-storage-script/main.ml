@@ -1912,6 +1912,26 @@ module DATAImpl (M : META) = struct
 
   let stat_impl dbg sr vdi vm key = wrap @@ stat dbg sr vdi vm key
 
+  (* A SMAPIv3 backend mirrors every VDI it serves. *)
+  let mirror_supported_impl _dbg _sr _vdi = wrap @@ return true
+
+  let cancel dbg sr vdi' _vm key =
+    let open Storage_interface in
+    let convert_key = function
+      | Mirror.CopyV1 k ->
+          Data_client.CopyV1 k
+      | Mirror.MirrorV1 k ->
+          Data_client.MirrorV1 k
+    in
+    let vdi = Vdi.string_of vdi' in
+    Attached_SRs.find sr >>>= fun sr ->
+    stat_resolve_clone_on_boot ~dbg ~sr ~vdi >>>= fun response ->
+    choose_datapath response >>>= fun (rpc, _datapath, _uri) ->
+    let key = convert_key key in
+    return_data_rpc (fun () -> Data_client.cancel (rpc ~dbg) dbg key)
+
+  let cancel_impl dbg sr vdi vm key = wrap @@ cancel dbg sr vdi vm key
+
   let mirror dbg sr vdi' image_format vm' remote =
     let* () =
       info (fun m -> m "image_format (%s) is not currently used" image_format)
@@ -2063,6 +2083,8 @@ let bind ~volume_script_dir =
   S.DATA.copy2 (u "DATA.copy2") ;
   S.DATA.mirror DATA.mirror_impl ;
   S.DATA.stat DATA.stat_impl ;
+  S.DATA.mirror_supported DATA.mirror_supported_impl ;
+  S.DATA.cancel DATA.cancel_impl ;
   S.DATA.get_nbd_server DATA.get_nbd_server_impl ;
   S.DATA.import_activate DATA.data_import_activate_impl ;
 
