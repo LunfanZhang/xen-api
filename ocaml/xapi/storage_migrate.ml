@@ -263,7 +263,10 @@ module MigrateLocal = struct
       | Storage_error (Migration_mirror_snapshot_failure reason) ) as e ->
         error "%s: Caught %s: during SMAPIv1 storage migration mirror "
           __FUNCTION__ reason ;
-        MigrateRemote.receive_cancel2 ~dbg ~mirror_id ~sr ~url ~verify_dest ;
+        log_and_ignore_exn (fun () ->
+            MigrateRemote.receive_cancel2 ~dbg ~mirror_id ~sr ~url ~verify_dest
+        ) ;
+        State.remove_local_mirror mirror_id ;
         raise e
     | Storage_error (Migration_mirror_failure reason) as e ->
         error "%s: backend mirror %s failed: %s" __FUNCTION__ mirror_id reason ;

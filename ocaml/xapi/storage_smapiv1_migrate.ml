@@ -436,38 +436,46 @@ let mirror_pass_fds ~dbg ~dp ~sr ~vdi ~mirror_vm ~live_vm ~mirror_id ~url
   let attach_info = Local.DP.attach_info dbg sr vdi dp mirror_vm in
 
   let tapdev =
-    match tapdisk_of_attach_info attach_info with
-    | Some tapdev ->
-        let pid = Tapctl.get_tapdisk_pid tapdev in
-        let path = Printf.sprintf "/var/run/blktap-control/nbdclient%d" pid in
-        with_transport ~stunnel_wait_disconnect:false transport
-          (with_http request (fun (_response, s) ->
-               (* Enable mirroring on the local machine *)
-               let control_fd = Unix.socket Unix.PF_UNIX Unix.SOCK_STREAM 0 in
-               finally
-                 (fun () ->
-                   Unix.connect control_fd (Unix.ADDR_UNIX path) ;
-                   let msg = dp in
-                   let len = String.length msg in
-                   let written =
-                     Unixext.send_fd_substring control_fd msg 0 len [] s
-                   in
-                   if written <> len then (
-                     D.error "Failed to transfer fd to %s" path ;
-                     failwith "Internal error transferring fd to tapdisk"
+    try
+      match tapdisk_of_attach_info attach_info with
+      | Some tapdev ->
+          let pid = Tapctl.get_tapdisk_pid tapdev in
+          let path = Printf.sprintf "/var/run/blktap-control/nbdclient%d" pid in
+          with_transport ~stunnel_wait_disconnect:false transport
+            (with_http request (fun (_response, s) ->
+                 (* Enable mirroring on the local machine *)
+                 let control_fd = Unix.socket Unix.PF_UNIX Unix.SOCK_STREAM 0 in
+                 finally
+                   (fun () ->
+                     Unix.connect control_fd (Unix.ADDR_UNIX path) ;
+                     let msg = dp in
+                     let len = String.length msg in
+                     let written =
+                       Unixext.send_fd_substring control_fd msg 0 len [] s
+                     in
+                     if written <> len then (
+                       D.error "Failed to transfer fd to %s" path ;
+                       failwith "Internal error transferring fd to tapdisk"
+                     )
                    )
-                 )
-                 (fun () -> Unix.close control_fd)
-           )
-          ) ;
-        tapdev
-    | None ->
-        D.error "%s: vdi %s not attached" __FUNCTION__ (Vdi.string_of vdi) ;
-        raise
-          (Storage_interface.Storage_error
-             (Migration_mirror_fd_failure "VDI Not Attached")
-          )
-    | exception e ->
+                   (fun () -> Unix.close control_fd)
+             )
+            ) ;
+          tapdev
+      | None ->
+          D.error "%s: vdi %s not attached" __FUNCTION__ (Vdi.string_of vdi) ;
+          raise
+            (Storage_interface.Storage_error
+               (Migration_mirror_fd_failure "VDI Not Attached")
+            )
+    with
+    | Storage_interface.Storage_error (Migration_mirror_fd_failure _) as e ->
+        raise e
+    | e ->
+        (* Anything that fails here, including the destination refusing the
+           NBD connection, must surface as Migration_mirror_fd_failure: the
+           caller then cancels the receive, which is not yet recorded in the
+           mirror state. *)
         D.error "%s Caught exception %s:. Performing cleanup." __FUNCTION__
           (Printexc.to_string e) ;
         raise
