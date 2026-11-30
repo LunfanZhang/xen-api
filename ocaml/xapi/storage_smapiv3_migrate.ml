@@ -629,6 +629,7 @@ module MIRROR : SMAPIv2_MIRROR = struct
       in
       D.info "Created leaf VDI for mirror receive: %s" (string_of_vdi_info leaf) ;
       on_fail := (fun () -> Remote.VDI.destroy dbg sr leaf.vdi) :: !on_fail ;
+      on_fail := (fun () -> Remote.DP.destroy dbg leaf_dp false) :: !on_fail ;
       let backend = Remote.VDI.attach3 dbg leaf_dp sr leaf.vdi vm true in
       let nbd_export = nbd_export_of_attach_info backend in
       D.debug "%s activating dp %s sr: %s vdi: %s vm: %s" __FUNCTION__ leaf_dp

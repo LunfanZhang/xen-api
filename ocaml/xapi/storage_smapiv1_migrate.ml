@@ -676,6 +676,7 @@ module MIRROR : SMAPIv2_MIRROR = struct
       on_fail := (fun () -> SMAPI.VDI.destroy dbg sr dummy.vdi) :: !on_fail ;
       D.debug "%s Created dummy snapshot for mirror receive: %s" __FUNCTION__
         (string_of_vdi_info dummy) ;
+      on_fail := (fun () -> SMAPI.DP.destroy dbg leaf_dp false) :: !on_fail ;
       let _ : backend = SMAPI.VDI.attach3 dbg leaf_dp sr leaf.vdi vm true in
       SMAPI.VDI.activate3 dbg leaf_dp sr leaf.vdi vm ;
       let nearest =
@@ -712,6 +713,8 @@ module MIRROR : SMAPIv2_MIRROR = struct
             let vdi = add_to_sm_config vdi "base_mirror" id in
             let vdi_clone = SMAPI.VDI.clone dbg sr vdi in
             D.debug "Clone: %s" (Storage_interface.Vdi.string_of vdi_clone.vdi) ;
+            on_fail :=
+              (fun () -> SMAPI.VDI.destroy dbg sr vdi_clone.vdi) :: !on_fail ;
             ( if vdi_clone.virtual_size <> vdi_info.virtual_size then
                 let new_size =
                   SMAPI.VDI.resize dbg sr vdi_clone.vdi vdi_info.virtual_size
