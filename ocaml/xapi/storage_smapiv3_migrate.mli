@@ -39,6 +39,28 @@ end
 
 module MIRROR : SMAPIv2_MIRROR
 
+val create_destination_vdi :
+     (module Storage_migrate_helper.SMAPIv2)
+  -> dbg:string
+  -> dest_sr:Storage_interface.sr
+  -> vdi_info:Storage_interface.vdi_info
+  -> dest_base:Storage_interface.vdi option
+  -> Storage_interface.vdi_info
+(** The VDI a mirror writes into: a clone of [dest_base] that takes
+    [vdi_info]'s name, sm_config and size, or a blank VDI created from
+    [vdi_info]. A clone that cannot be prepared is destroyed. *)
+
+val create_destination_snapshot :
+     (module Storage_migrate_helper.SMAPIv2)
+  -> dbg:string
+  -> dest_sr:Storage_interface.sr
+  -> dest_vdi_info:Storage_interface.vdi_info
+  -> src_content_id:string
+  -> Storage_interface.vdi_info
+(** A snapshot of the destination VDI [dest_vdi_info] that carries the
+    source's [src_content_id]. A snapshot that cannot be given it is
+    destroyed. *)
+
 val assert_migratable :
      __context:Context.t
   -> vm_uuid:string

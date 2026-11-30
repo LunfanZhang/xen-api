@@ -37,6 +37,7 @@
     xapi-consts
     xapi-datamodel
     xapi-idl
+    xapi-idl.storage
     xapi-idl.storage.interface
     xapi-idl.xen.interface
     xapi-idl.xen.interface.types

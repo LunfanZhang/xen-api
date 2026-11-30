@@ -159,11 +159,18 @@ let detach_snapshot_vdi ~dbg ~dp ~sr ~snapshot_vdi ~copy_vm =
     ~finally:(fun () -> Local.VDI.detach dbg dp sr snapshot_vdi copy_vm)
     (fun () -> Local.VDI.deactivate dbg dp sr snapshot_vdi copy_vm)
 
-let create_destination_snapshot ~dbg ~dest_sr ~dest_url ~verify_dest
+(* Run [f] on a VDI just created on the destination, which the caller owns
+   only once it is returned: destroy it if [f] fails. *)
+let finish_destination_vdi (module Remote : SMAPIv2) ~dbg ~dest_sr vdi f =
+  try f ()
+  with e ->
+    D.error "%s: destroying destination VDI %s, which could not be prepared: %s"
+      __FUNCTION__ (s_of_vdi vdi) (Printexc.to_string e) ;
+    D.log_and_ignore_exn (fun () -> Remote.VDI.destroy dbg dest_sr vdi) ;
+    raise e
+
+let create_destination_snapshot (module Remote : SMAPIv2) ~dbg ~dest_sr
     ~dest_vdi_info ~src_content_id =
-  let (module Remote) =
-    Storage_migrate_helper.get_remote_backend dest_url verify_dest
-  in
   D.debug "%s creating snapshot of destination VDI %s" __FUNCTION__
     (s_of_vdi dest_vdi_info.vdi) ;
   let dest_snapshot =
@@ -172,7 +179,12 @@ let create_destination_snapshot ~dbg ~dest_sr ~dest_url ~verify_dest
   D.debug "%s propagating src content_id %s onto dest snapshot %s" __FUNCTION__
     src_content_id
     (s_of_vdi dest_snapshot.vdi) ;
-  Remote.VDI.set_content_id dbg dest_sr dest_snapshot.vdi src_content_id ;
+  finish_destination_vdi
+    (module Remote)
+    ~dbg ~dest_sr dest_snapshot.vdi
+    (fun () ->
+      Remote.VDI.set_content_id dbg dest_sr dest_snapshot.vdi src_content_id
+    ) ;
   {dest_snapshot with content_id= src_content_id}
 
 let mirror_snapshot_into_existing_dest ~dbg ~task ~sr ~snapshot_vdi_uuid
@@ -215,8 +227,9 @@ let mirror_snapshot_into_existing_dest ~dbg ~task ~sr ~snapshot_vdi_uuid
     ) ;
 
   let dest_snapshot =
-    create_destination_snapshot ~dbg ~dest_sr ~dest_url ~verify_dest
-      ~dest_vdi_info ~src_content_id
+    create_destination_snapshot
+      (Storage_migrate_helper.get_remote_backend dest_url verify_dest)
+      ~dbg ~dest_sr ~dest_vdi_info ~src_content_id
   in
   D.debug "%s destination snapshot created: %s" __FUNCTION__
     (s_of_vdi dest_snapshot.vdi) ;
@@ -272,7 +285,6 @@ let nbd_uri_of_export ~nbd_proxy_path export =
     ()
   |> Uri.to_string
 
-(** The VDI a mirror writes into: a clone of [dest_base], or a blank VDI. *)
 let create_destination_vdi (module Remote : SMAPIv2) ~dbg ~dest_sr ~vdi_info
     ~dest_base =
   match dest_base with
@@ -285,6 +297,8 @@ let create_destination_vdi (module Remote : SMAPIv2) ~dbg ~dest_sr ~vdi_info
       in
       D.debug "%s cloned VDI %s from base %s" __FUNCTION__ (s_of_vdi clone.vdi)
         (s_of_vdi base) ;
+      finish_destination_vdi (module Remote) ~dbg ~dest_sr clone.vdi
+      @@ fun () ->
       (* A clone inherits the base's identity, not [vdi_info]'s. *)
       Remote.VDI.set_name_label dbg dest_sr clone.vdi vdi_info.name_label ;
       Remote.VDI.set_name_description dbg dest_sr clone.vdi
