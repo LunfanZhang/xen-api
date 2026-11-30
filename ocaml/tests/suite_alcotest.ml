@@ -42,6 +42,7 @@ let () =
      ; ("Test_xapi_xenops", Test_xapi_xenops.test)
      ; ("Test_network_event_loop", Test_network_event_loop.test)
      ; ("Test_vgpu_type", Test_vgpu_type.test)
+     ; ("Test_storage_migrate", Test_storage_migrate.test)
      ; ("Test_storage_migrate_state", Test_storage_migrate_state.test)
      ; ("Test_storage_migrate_mirror", Test_storage_migrate_mirror.test)
      ; ("Test_storage_smapiv1", Test_storage_smapiv1.test)
