@@ -43,10 +43,16 @@ let mirror_kind_of_smapi_version sr =
       failwith "unsupported SMAPI version smapiv2"
 
 (** [choose_mirror_kind dbg sr vdi] decides who runs the mirror of [vdi]. It
-    is called once, when the mirror starts; the answer is recorded in the
-    mirror's state and read back by [recorded_mirror_kind]. *)
+    is called once, when the mirror starts, before anything is created on the
+    destination; the answer is recorded in the mirror's state and read back
+    by [recorded_mirror_kind]. *)
 let choose_mirror_kind dbg sr vdi =
-  let kind = mirror_kind_of_smapi_version sr in
+  let kind =
+    if takes_backend_mirror ~dbg ~sr ~vdi then
+      State.Backend_mirror
+    else
+      State.Tapdisk_mirror
+  in
   debug "%s dbg:%s sr:%s vdi:%s: %s mirror" __FUNCTION__ dbg (s_of_sr sr)
     (Storage_interface.Vdi.string_of vdi)
     (State.string_of_mirror_kind kind) ;
@@ -97,11 +103,41 @@ migration part of SMAPI. Functions inside this module are sender driven, which m
 they tend to be executed on the sender side. although there is not a hard rule
 on what is executed on the sender side, this provides some heuristics. *)
 module MigrateLocal = struct
-  let stop_internal ~dbg ~id =
-    (* Find the local VDI *)
-    let alm = State.find_active_local_mirror id in
+  (* The key with which a backend mirror on a SMAPIv1 SR is cancelled, if
+     [alm] is one. SMAPIv3 plugins do not implement Data.cancel, so their
+     mirror is stopped like a tapdisk mirror. *)
+  let backend_cancel_key ~sr (alm : State.Send_state.t) =
     match alm with
-    | Some alm ->
+    | {mirror_kind= Some State.Backend_mirror; mirror_key= Some key; _}
+      when Storage_mux_reg.smapi_version_of_sr sr = SMAPIv1 ->
+        Some key
+    | _ ->
+        None
+
+  (* Both ends are cleaned up even if the source job cannot be cancelled. *)
+  let cancel_backend_mirror ~dbg ~id ~sr ~key (alm : State.Send_state.t) =
+    ( try Local.DATA.cancel dbg sr alm.vdi alm.live_vm key
+      with e ->
+        error "%s: cannot cancel mirror %s, whose job may still run: %s"
+          __FUNCTION__ id (Printexc.to_string e)
+    ) ;
+    Option.iter
+      (fun (ri : State.Send_state.remote_info) ->
+        log_and_ignore_exn (fun () ->
+            MigrateRemote.receive_cancel2 ~dbg ~mirror_id:id ~sr ~url:ri.url
+              ~verify_dest:ri.verify_dest
+        )
+      )
+      alm.remote_info ;
+    State.remove_local_mirror id
+
+  let stop_internal ~dbg ~id =
+    let sr, _ = State.of_mirror_id id in
+    let alm = State.find_active_local_mirror id in
+    match (alm, Option.bind alm (backend_cancel_key ~sr)) with
+    | Some alm, Some key ->
+        cancel_backend_mirror ~dbg ~id ~sr ~key alm
+    | Some alm, None ->
         ( match alm.State.Send_state.remote_info with
         | Some remote_info -> (
             let sr, vdi = State.of_mirror_id id in
@@ -147,7 +183,7 @@ module MigrateLocal = struct
             ()
         ) ;
         State.remove_local_mirror id
-    | None ->
+    | None, _ ->
         raise (Storage_interface.Storage_error (Does_not_exist ("mirror", id)))
 
   let stop ~dbg ~id =
@@ -236,9 +272,23 @@ module MigrateLocal = struct
         MigrateRemote.receive_cancel2 ~dbg ~mirror_id ~sr ~url ~verify_dest ;
         raise e
     | Storage_error (Migration_mirror_failure reason) as e ->
-        error "%s: Caught :%s: during SMAPIv3 storage migration mirror"
-          __FUNCTION__ reason ;
-        MigrateRemote.receive_cancel2 ~dbg ~mirror_id ~sr ~url ~verify_dest ;
+        error "%s: backend mirror %s failed: %s" __FUNCTION__ mirror_id reason ;
+        (* A SMAPIv1 backend keeps a failed job until it is cancelled, which
+           stop does along with the receive. *)
+        ( match
+            Option.bind
+              (State.find_active_local_mirror mirror_id)
+              (backend_cancel_key ~sr)
+          with
+        | Some _ ->
+            log_and_ignore_exn (fun () -> stop ~dbg ~id:mirror_id)
+        | None ->
+            log_and_ignore_exn (fun () ->
+                MigrateRemote.receive_cancel2 ~dbg ~mirror_id ~sr ~url
+                  ~verify_dest
+            ) ;
+            State.remove_local_mirror mirror_id
+        ) ;
         raise e
     | Storage_error (Migration_mirror_copy_failure reason) as e ->
         error "%s: Caught %s: during storage migration copy" __FUNCTION__ reason ;
@@ -376,12 +426,44 @@ let post_deactivate_hook ~sr ~vdi ~dp:_ =
         Option.fold ~none:false ~some:(fun ri -> ri.verify_dest) r.remote_info
       in
       let (module Remote) = get_remote_backend r.url verify_dest in
-      debug "Calling receive_finalize3" ;
-      log_and_ignore_exn (fun () ->
-          MigrateRemote.receive_finalize3 ~dbg:"Mirror-cleanup" ~mirror_id:id
-            ~sr ~url:r.url ~verify_dest
+      (* A SMAPIv1 backend finishes a live mirror when the source is
+         deactivated and keeps the result, so a mirror that failed at the
+         end is not finalised into an attachable VDI. A SMAPIv3 backend
+         cannot report once the domain is paused, so its mirror is
+         finalised as before. *)
+      let final_failed =
+        match (r.mirror_kind, r.mirror_key) with
+        | Some State.Backend_mirror, Some key
+          when Storage_mux_reg.smapi_version_of_sr sr = SMAPIv1 -> (
+          try
+            (Local.DATA.stat "Mirror-cleanup" sr vdi r.live_vm key)
+              .Storage_interface.Mirror.failed
+          with e ->
+            error "%s: cannot read the final state of mirror %s: %s"
+              __FUNCTION__ id (Printexc.to_string e) ;
+            true
+        )
+        | _ ->
+            false
+      in
+      if final_failed then (
+        (* The destination VDI is destroyed, so the destination cannot
+           attach it and the migration fails instead of completing onto a
+           partial copy. *)
+        error "%s: mirror %s failed; cancelling it on the destination"
+          __FUNCTION__ id ;
+        log_and_ignore_exn (fun () ->
+            MigrateRemote.receive_cancel2 ~dbg:"Mirror-cleanup" ~mirror_id:id
+              ~sr ~url:r.url ~verify_dest
+        )
+      ) else (
+        debug "Calling receive_finalize3" ;
+        log_and_ignore_exn (fun () ->
+            MigrateRemote.receive_finalize3 ~dbg:"Mirror-cleanup" ~mirror_id:id
+              ~sr ~url:r.url ~verify_dest
+        ) ;
+        debug "Finished calling receive_finalize3"
       ) ;
-      debug "Finished calling receive_finalize3" ;
       State.remove_local_mirror id ;
       debug "Removed active local mirror: %s" id
   )
@@ -479,21 +561,17 @@ let copy ~dbg ~sr ~vdi ~vm ~url ~dest ~verify_dest =
         ~sr ~vdi ~vm ~url ~dest ~verify_dest
   )
 
-(** [copy] with a caller-chosen base: SMAPIv1 finds its own and ignores
-    [dest_base], SMAPIv3 reports no similar content and relies on it. *)
+(** [copy] with a caller-chosen base. The tapdisk copy finds its own base and
+    ignores [dest_base]; the backend copy relies on it. *)
 let copy2 ~dbg ~sr ~vdi ~vm ~url ~dest ~dest_base ~image_format ~verify_dest =
   with_task_and_thread ~dbg (fun task ->
-      match Storage_mux_reg.smapi_version_of_sr sr with
-      | SMAPIv1 ->
-          Storage_smapiv1_migrate.Copy.copy_into_sr ~task
-            ~dbg:dbg.Debug_info.log ~sr ~vdi ~vm ~url ~dest ~verify_dest
-      | SMAPIv3 ->
-          Storage_smapiv3_migrate.Copy.copy_into_sr ~task
-            ~dbg:dbg.Debug_info.log ~sr ~vdi ~vm ~url ~dest ~dest_base
-            ~image_format ~verify_dest
-      | SMAPIv2 ->
-          (* this should never happen *)
-          failwith "unsupported SMAPI version smapiv2"
+      let dbg = dbg.Debug_info.log in
+      if takes_backend_mirror ~dbg ~sr ~vdi then
+        Storage_smapiv3_migrate.Copy.copy_into_sr ~task ~dbg ~sr ~vdi ~vm ~url
+          ~dest ~dest_base ~image_format ~verify_dest
+      else
+        Storage_smapiv1_migrate.Copy.copy_into_sr ~task ~dbg ~sr ~vdi ~vm ~url
+          ~dest ~verify_dest
   )
 
 let start ~dbg ~sr ~vdi ~image_format ~dp ~mirror_vm ~copy_vm ~live_vm ~url

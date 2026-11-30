@@ -360,6 +360,19 @@ end))
 
 module type SMAPIv2 = module type of Local
 
+let takes_backend_mirror_of ~mirror_supported ~dbg ~sr ~vdi =
+  match Storage_mux_reg.smapi_version_of_sr sr with
+  | SMAPIv3 ->
+      true
+  | SMAPIv1 ->
+      mirror_supported dbg sr vdi
+  | SMAPIv2 ->
+      (* this should never happen *)
+      failwith "unsupported SMAPI version smapiv2"
+
+let takes_backend_mirror =
+  takes_backend_mirror_of ~mirror_supported:Local.DATA.mirror_supported
+
 (* Forget an orphan VDI row on the SXM destination pool. Uses the XenAPI
    session embedded in the SXM url so the lookup runs against the dest
    pool's DB — required for cross-pool SXM where the source pool has no
