@@ -406,7 +406,9 @@ let vdi_list_changed_blocks ~dbg dconf driver sr ~vdi_from ~vdi_to =
    declare VDI_MIRROR_NBD, and callers must check the capability first. Such
    an SM mirrors the VDIs it serves itself, over NBD:
    - vdi_mirror_supported -> bool: whether the SM mirrors the VDI itself. The
-     answer is the same for every VDI in a snapshot tree.
+     answer is the same for every VDI in a snapshot tree. A VDI for which it
+     is true, and that no tapdisk serves, receives data through the NBD
+     server in its attach result, or through vdi_import_activate.
    - vdi_mirror remote_nbd_uri -> string: starts mirroring the VDI to the NBD
      export and returns an operation id.
    - vdi_mirror_stat operation -> {failed: bool; complete: bool;

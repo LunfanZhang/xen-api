@@ -1236,13 +1236,44 @@ functor
             in
             debug "%s nbd server path is %s" __FUNCTION__ path ;
             path
-        | None ->
-            raise
-              (Storage_interface.Storage_error
-                 (Backend_error
-                    (Api_errors.internal_error, ["No tapdisk attach info found"])
-                 )
+        | None -> (
+            (* A VDI that no tapdisk serves receives through its backend
+               only if the backend mirrors it itself: from the NBD server in
+               the attach result, or from the socket the backend provides
+               for a mirror passed by fd. *)
+            let no_server () =
+              raise
+                (Storage_interface.Storage_error
+                   (Backend_error
+                      ( Api_errors.internal_error
+                      , ["No tapdisk attach info found"]
+                      )
+                   )
+                )
+            in
+            let backend_receives =
+              style <> `newstyle
+              && Impl.DATA.mirror_supported context ~dbg ~sr ~vdi
+            in
+            match style with
+            | `real when backend_receives -> (
+                let _, _, _, nbds =
+                  Storage_interface.implementations_of_backend attach_info
+                in
+                match
+                  List.find_map Storage_interface.parse_nbd_uri_opt nbds
+                with
+                | Some (path, _export) ->
+                    debug "%s nbd server path is %s" __FUNCTION__ path ;
+                    path
+                | None ->
+                    no_server ()
               )
+            | `oldstyle when backend_receives ->
+                Impl.DATA.import_activate context ~dbg ~dp ~sr ~vdi ~vm
+            | _ ->
+                no_server ()
+          )
 
       let import_activate context ~dbg ~dp ~sr ~vdi ~vm =
         get_nbd_server_common context ~dbg ~dp ~sr ~vdi ~vm ~style:`oldstyle

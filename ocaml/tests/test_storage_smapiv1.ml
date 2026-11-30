@@ -132,6 +132,9 @@ let test_without_mirror_nbd () =
   unimplemented "stat" (fun () -> SMAPIv1.DATA.stat () ~dbg ~sr ~vdi ~vm ~key) ;
   unimplemented "cancel" (fun () ->
       SMAPIv1.DATA.cancel () ~dbg ~sr ~vdi ~vm ~key
+  ) ;
+  unimplemented "import_activate" (fun () ->
+      SMAPIv1.DATA.import_activate () ~dbg ~dp:"" ~sr ~vdi ~vm
   )
 
 let test_with_mirror_nbd () =
@@ -144,6 +147,9 @@ let test_with_mirror_nbd () =
   ) ;
   reaches_sm "stat" (fun () -> SMAPIv1.DATA.stat () ~dbg ~sr ~vdi ~vm ~key) ;
   reaches_sm "cancel" (fun () -> SMAPIv1.DATA.cancel () ~dbg ~sr ~vdi ~vm ~key) ;
+  reaches_sm "import_activate" (fun () ->
+      SMAPIv1.DATA.import_activate () ~dbg ~dp:"" ~sr ~vdi ~vm
+  ) ;
   unimplemented "stat of a copy" (fun () ->
       SMAPIv1.DATA.stat () ~dbg ~sr ~vdi ~vm ~key:(Mirror.CopyV1 "op")
   )
