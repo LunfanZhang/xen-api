@@ -58,7 +58,7 @@ module Feature = struct
     | Vdi_reset_on_boot
     | Vdi_configure_cbt
     | Vdi_compose
-    | Large_vdi  (** Supports >2TB VDIs *)
+    | Large_vdi  (** Supports VDIs larger than [Constants.max_vhd_size] *)
     | Thin_provisioning
     | Vdi_read_caching
     | Vdi_revert

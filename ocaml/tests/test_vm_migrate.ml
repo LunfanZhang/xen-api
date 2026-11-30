@@ -182,6 +182,54 @@ let test_lineage_parent_of_several_disks () =
   | _ ->
       Alcotest.fail "expected one snapshot VDI per disk"
 
+(* A VDI larger than Constants.max_vhd_size moves only to an SR whose SM
+   declares LARGE_VDI; staying on its own SR needs nothing. An SR type that no
+   SM serves is assumed to have no features. *)
+let test_assert_can_migrate_vdis_large_vdi () =
+  let __context = Test_common.make_test_database () in
+  let _ : _ API.Ref.t = Test_common.make_sm ~__context () in
+  let _ : _ API.Ref.t =
+    Test_common.make_sm ~__context ~_type:"large"
+      ~features:(("LARGE_VDI", 1L) :: Test_common.default_sm_features)
+      ()
+  in
+  let src_sr = Test_common.make_sr ~__context () in
+  let small_sr = Test_common.make_sr ~__context () in
+  let large_sr = Test_common.make_sr ~__context ~_type:"large" () in
+  let unknown_sr = Test_common.make_sr ~__context ~_type:"unknown" () in
+  let dest_sr_features sr =
+    Xapi_vm_migrate.features_of_sr_type
+      ~sm_records:(Db.SM.get_all_records ~__context)
+      (Db.SR.get_type ~__context ~self:sr)
+  in
+  let assert_can_migrate vdi_map =
+    Xapi_vm_migrate.assert_can_migrate_vdis ~__context ~vdi_map
+      ~dest_sr_features
+  in
+  let make_vdi virtual_size =
+    Test_common.make_vdi ~__context ~sR:src_sr ~virtual_size ()
+  in
+  let at_limit = make_vdi Constants.max_vhd_size in
+  let large = make_vdi (Int64.succ Constants.max_vhd_size) in
+  let assert_too_large msg vdi_map =
+    Alcotest.check_raises msg
+      Api_errors.(
+        Server_error
+          ( vdi_too_large
+          , [Ref.string_of large; Int64.to_string Constants.max_vhd_size]
+          )
+      )
+      (fun () -> assert_can_migrate vdi_map)
+  in
+  assert_can_migrate [(at_limit, small_sr)] ;
+  assert_can_migrate [(at_limit, unknown_sr)] ;
+  assert_can_migrate [(large, large_sr)] ;
+  assert_can_migrate [(large, src_sr)] ;
+  assert_too_large "a large VDI is refused by an SR without LARGE_VDI"
+    [(at_limit, large_sr); (large, small_sr)] ;
+  assert_too_large "a large VDI is refused by an SR type no SM serves"
+    [(large, unknown_sr)]
+
 let test =
   [
     ("test_infer_vif_map_empty", `Quick, test_infer_vif_map_empty)
@@ -201,5 +249,9 @@ let test =
   ; ( "test_lineage_parent_of_several_disks"
     , `Quick
     , test_lineage_parent_of_several_disks
+    )
+  ; ( "test_assert_can_migrate_vdis_large_vdi"
+    , `Quick
+    , test_assert_can_migrate_vdis_large_vdi
     )
   ]

@@ -170,6 +170,23 @@ let supported_on ~ops sr sr_features =
     let msg = [Ref.string_of sr; missing] in
     raise Api_errors.(Server_error (sr_does_not_support_migration, msg))
 
+(** The features of the SM, among [sm_records], that serves SRs of [sr_type]. *)
+let features_of_sr_type ~sm_records sr_type =
+  match List.filter (fun (_, r) -> r.API.sM_type = sr_type) sm_records with
+  | [(_, plugin)] ->
+      plugin.API.sM_features
+      |> List.filter_map Smint.Feature.of_string_int64_opt
+  | sms ->
+      warn "%s: %d SMs serve SR type %s; assuming no features" __FUNCTION__
+        (List.length sms) sr_type ;
+      []
+
+(** The features of the SM, among the remote pool's [sm_records], that serves
+    [sr]. *)
+let features_of_remote_sr ~remote ~sm_records sr =
+  features_of_sr_type ~sm_records
+    (XenAPI.SR.get_type ~rpc:remote.rpc ~session_id:remote.session ~self:sr)
+
 let assert_sr_support_operations ~__context ~vdi_map ~remote ~local_ops
     ~remote_ops =
   let op_supported_on_source_sr vdi ops =
@@ -180,20 +197,9 @@ let assert_sr_support_operations ~__context ~vdi_map ~remote ~local_ops
     let sr_features = Xapi_sr_operations.features_of_sr ~__context sr_record in
     supported_on ~ops source_sr sr_features
   in
-  let op_supported_on_dest_sr sr ops sm_record remote =
-    let open Smint.Feature in
+  let op_supported_on_dest_sr sr ops sm_records remote =
     (* Check VDIs must not be mirrored to SR which doesn't have required capability *)
-    let sr_type =
-      XenAPI.SR.get_type ~rpc:remote.rpc ~session_id:remote.session ~self:sr
-    in
-    let sm_features =
-      match List.filter (fun (_, r) -> r.API.sM_type = sr_type) sm_record with
-      | [(_, plugin)] ->
-          plugin.API.sM_features |> List.filter_map of_string_int64_opt
-      | _ ->
-          []
-    in
-    supported_on ~ops sr sm_features
+    supported_on ~ops sr (features_of_remote_sr ~remote ~sm_records sr)
   in
   let is_sr_matching local_vdi_ref remote_sr_ref =
     let source_sr_ref = Db.VDI.get_SR ~__context ~self:local_vdi_ref in
@@ -305,12 +311,21 @@ let assert_vdi_format_is_supported ~__context ~remote_opt ~vdi_map
     )
     vdi_map
 
+(** Features of the SM serving a destination SR, read from the remote pool. *)
+let dest_sr_features ~remote =
+  let sm_records =
+    lazy (XenAPI.SM.get_all_records ~rpc:remote.rpc ~session_id:remote.session)
+  in
+  fun sr -> features_of_remote_sr ~remote ~sm_records:(Lazy.force sm_records) sr
+
 (** Check that none of the VDIs that are mapped to a different SR have CBT
-    or encryption enabled. This function must be called with the complete
-    [vdi_map], which contains all the VDIs of the VM.
+    or encryption enabled, and that each fits in its destination SR: a VDI
+    larger than [Constants.max_vhd_size] can only move to an SR whose SM
+    declares LARGE_VDI, as [dest_sr_features] reports. This function must be
+    called with the complete [vdi_map], which contains all the VDIs of the VM.
     [check_vdi_map] should be called before this function to verify that this
     is the case. *)
-let assert_can_migrate_vdis ~__context ~vdi_map =
+let assert_can_migrate_vdis ~__context ~vdi_map ~dest_sr_features =
   let assert_cbt_not_enabled vdi =
     if Db.VDI.get_cbt_enabled ~__context ~self:vdi then
       raise Api_errors.(Server_error (vdi_cbt_enabled, [Ref.string_of vdi]))
@@ -320,10 +335,26 @@ let assert_can_migrate_vdis ~__context ~vdi_map =
     if List.exists (fun (key, _value) -> key = "key_hash") sm_config then
       raise Api_errors.(Server_error (vdi_is_encrypted, [Ref.string_of vdi]))
   in
+  let assert_fits vdi target_sr =
+    if
+      Db.VDI.get_virtual_size ~__context ~self:vdi > Constants.max_vhd_size
+      && not
+           Smint.Feature.(has_capability Large_vdi (dest_sr_features target_sr))
+    then
+      raise
+        Api_errors.(
+          Server_error
+            ( vdi_too_large
+            , [Ref.string_of vdi; Int64.to_string Constants.max_vhd_size]
+            )
+        )
+  in
   List.iter
     (fun (vdi, target_sr) ->
       if target_sr <> Db.VDI.get_SR ~__context ~self:vdi then (
-        assert_cbt_not_enabled vdi ; assert_not_encrypted vdi
+        assert_cbt_not_enabled vdi ;
+        assert_not_encrypted vdi ;
+        assert_fits vdi target_sr
       )
     )
     vdi_map
@@ -1591,7 +1622,8 @@ let migrate_send' ~__context ~vm ~dest ~live:_ ~vdi_map ~vdi_format_map ~vif_map
   in
   (* This is a good time to check our VDIs, because the vdi_map should be
      complete at this point; it should include all the VDIs in the all_vdis list. *)
-  assert_can_migrate_vdis ~__context ~vdi_map ;
+  assert_can_migrate_vdis ~__context ~vdi_map
+    ~dest_sr_features:(dest_sr_features ~remote) ;
   let remote_opt =
     if is_same_host then
       None
@@ -2220,11 +2252,11 @@ let assert_can_migrate ~__context ~vm ~dest ~live:_ ~vdi_map ~vif_map ~options
           )
     )
   ) ;
-  (* check_vdi_map above has already verified that all VDIs are in the vdi_map *)
-  (* Previously there was also a check that none of the VDIs have CBT enabled.
-     This is unnecessary, we only need to check that none of the VDIs that
-     *will be moved* have CBT enabled. *)
+  (* check_vdi_map above has already verified that all VDIs are in the vdi_map.
+     Check the VDIs that will move for CBT, encryption and whether their
+     destination SR can hold them. *)
   assert_can_migrate_vdis ~__context ~vdi_map
+    ~dest_sr_features:(dest_sr_features ~remote)
 
 let assert_can_migrate_sender ~__context ~vm ~dest ~live:_ ~vdi_map:_ ~vif_map:_
     ~vgpu_map ~options:_ =
