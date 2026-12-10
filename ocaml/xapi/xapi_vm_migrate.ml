@@ -246,7 +246,11 @@ let check_supported_image_format ~image_format ~sm_formats ~sr_uuid =
     - If no VDI type is specified we just returned so no error is raised.
     - If an SM reports an empty list of supported formats, we cannot verify compatibility and no error
       is raised. So if the format is not actually supported, the failure will be detected later when
-      attempting to create the VDI using that image format. *)
+      attempting to create the VDI using that image format.
+    It also refuses to move a qcow2 VDI of a SMAPIv1 SR to VHD on a SMAPIv1 SR:
+    such a VDI may only move to the same image format or a newer one. It
+    would become VHD if VHD is requested, or if none is and the destination
+    SM lists its formats without qcow2. *)
 let assert_vdi_format_is_supported ~__context ~remote_opt ~vdi_map
     ~vdi_format_map =
   let get_uuid_sr sr_ref =
@@ -280,34 +284,67 @@ let assert_vdi_format_is_supported ~__context ~remote_opt ~vdi_map
         XenAPI.SM.get_supported_image_formats ~rpc:r.rpc ~session_id:r.session
           ~self:sm_ref
   in
+  let get_sm_api_version sm_ref =
+    match remote_opt with
+    | None ->
+        Db.SM.get_required_api_version ~__context ~self:sm_ref
+    | Some r ->
+        XenAPI.SM.get_required_api_version ~rpc:r.rpc ~session_id:r.session
+          ~self:sm_ref
+  in
+  (* A SMAPIv1 SM marks a qcow2 VDI with sm_config vdi_type. *)
+  let assert_not_qcow2_to_vhd ~vdi_ref ~vdi_uuid ~sr_uuid ~requested sm_ref =
+    let sm_config = Db.VDI.get_sm_config ~__context ~self:vdi_ref in
+    let to_vhd () =
+      match (requested, get_sm_formats sm_ref) with
+      | Some image_format, _ ->
+          image_format = "vhd"
+      | None, [] ->
+          false
+      | None, formats ->
+          not
+            (List.mem (Record_util.image_format_type_of_string "qcow2") formats)
+    in
+    if
+      List.assoc_opt "vdi_type" sm_config = Some "qcow2"
+      && (not (Version.String.ge (get_sm_api_version sm_ref) "3.0"))
+      && to_vhd ()
+    then
+      let msg =
+        Printf.sprintf "qcow2 VDI %s cannot move to the older format vhd on %s"
+          vdi_uuid sr_uuid
+      in
+      raise Api_errors.(Server_error (vdi_incompatible_type, [msg]))
+  in
   List.iter
     (fun (vdi_ref, sr_ref) ->
       let vdi_uuid = Db.VDI.get_uuid ~__context ~self:vdi_ref in
       let sr_uuid = get_uuid_sr sr_ref in
-      match List.assoc_opt vdi_ref vdi_format_map with
-      | None ->
-          debug "read vdi %s, sr %s. No type specified." vdi_uuid sr_uuid
-      | Some image_format -> (
-          (* To get the supported image format from SM we need the SR type because both have
-             the same type. *)
-          let sr_type = get_sr_type sr_ref in
-          let sm_refs = get_sm_refs sr_type in
-          (* We expect that one sr_type matches one sm_ref *)
-          match sm_refs with
-          | [sm_ref] ->
+      let requested = List.assoc_opt vdi_ref vdi_format_map in
+      (* To get the supported image format from SM we need the SR type because both have
+         the same type. We expect that one sr_type matches one sm_ref *)
+      match (requested, get_sm_refs (get_sr_type sr_ref)) with
+      | _, [sm_ref] ->
+          Option.iter
+            (fun image_format ->
               debug "read vdi %s, sr %s. Type is %s" vdi_uuid sr_uuid
                 image_format ;
               let sm_formats = get_sm_formats sm_ref in
               check_supported_image_format ~image_format ~sm_formats ~sr_uuid
-          | _ ->
-              let msg =
-                Printf.sprintf
-                  "Found more than one SM ref (%d) when checking type (%s) of \
-                   VDI."
-                  (List.length sm_refs) image_format
-              in
-              raise Api_errors.(Server_error (vdi_incompatible_type, [msg]))
-        )
+            )
+            requested ;
+          if sr_ref <> Db.VDI.get_SR ~__context ~self:vdi_ref then
+            assert_not_qcow2_to_vhd ~vdi_ref ~vdi_uuid ~sr_uuid ~requested
+              sm_ref
+      | None, _ ->
+          debug "read vdi %s, sr %s. No type specified." vdi_uuid sr_uuid
+      | Some image_format, sm_refs ->
+          let msg =
+            Printf.sprintf
+              "Found more than one SM ref (%d) when checking type (%s) of VDI."
+              (List.length sm_refs) image_format
+          in
+          raise Api_errors.(Server_error (vdi_incompatible_type, [msg]))
     )
     vdi_map
 
