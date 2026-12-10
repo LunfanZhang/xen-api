@@ -576,7 +576,7 @@ let with_task_and_thread ~dbg f =
 let copy ~dbg ~sr ~vdi ~vm ~url ~dest ~verify_dest =
   with_task_and_thread ~dbg (fun task ->
       Storage_smapiv1_migrate.Copy.copy_into_sr ~task ~dbg:dbg.Debug_info.log
-        ~sr ~vdi ~vm ~url ~dest ~verify_dest
+        ~sr ~vdi ~vm ~url ~dest ~image_format:"" ~verify_dest
   )
 
 (** [copy] with a caller-chosen base. The tapdisk copy finds its own base and
@@ -590,7 +590,7 @@ let copy2 ~dbg ~sr ~vdi ~vm ~url ~dest ~dest_base ~image_format ~verify_dest =
             ~dest ~dest_base ~image_format ~verify_dest
       | State.Tapdisk_mirror ->
           Storage_smapiv1_migrate.Copy.copy_into_sr ~task ~dbg ~sr ~vdi ~vm ~url
-            ~dest ~verify_dest
+            ~dest ~image_format ~verify_dest
   )
 
 let start ~dbg ~sr ~vdi ~image_format ~dp ~mirror_vm ~copy_vm ~live_vm ~url

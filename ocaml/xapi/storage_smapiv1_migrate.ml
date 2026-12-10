@@ -31,6 +31,25 @@ let s_of_vdi = Storage_interface.Vdi.string_of
 
 let s_of_vm = Storage_interface.Vm.string_of
 
+(* A SMAPIv1 SM takes the format of a VDI to create from sm_config "type";
+   "image-format" is kept for the SMs that read that key. *)
+let with_image_format vdi_info = function
+  | "" ->
+      vdi_info
+  | fmt ->
+      add_to_sm_config (add_to_sm_config vdi_info "image-format" fmt) "type" fmt
+
+(* Whether [vdi] can be cloned as the base of a VDI in [image_format]: it
+   can, unless it is known to be in another format. *)
+let has_image_format image_format (vdi : vdi_info) =
+  image_format = ""
+  ||
+  match List.assoc_opt "vdi_type" vdi.sm_config with
+  | None ->
+      true
+  | Some ty ->
+      ty = image_format
+
 let with_activated_disk ~dbg ~sr ~vdi ~dp ~vm f =
   let attached_vdi =
     Option.map
@@ -294,13 +313,14 @@ module Copy = struct
   (** [copy_into_sr] does not requires a dest vdi to be provided, instead, it will
   find the nearest vdi on the [dest] sr, and if there is no such vdi, it will
   create one. *)
-  let copy_into_sr ~task ~dbg ~sr ~vdi ~vm ~url ~dest ~verify_dest =
-    D.debug "copy sr:%s vdi:%s url:%s dest:%s verify_dest:%B"
+  let copy_into_sr ~task ~dbg ~sr ~vdi ~vm ~url ~dest ~image_format ~verify_dest
+      =
+    D.debug "copy sr:%s vdi:%s url:%s dest:%s image_format:%s verify_dest:%B"
       (Storage_interface.Sr.string_of sr)
       (Storage_interface.Vdi.string_of vdi)
       url
       (Storage_interface.Sr.string_of dest)
-      verify_dest ;
+      image_format verify_dest ;
     let (module Remote) = get_remote_backend url verify_dest in
     (* Find the local VDI *)
     try
@@ -337,6 +357,7 @@ module Copy = struct
                        (fun vdi ->
                          vdi.content_id = content_id
                          && vdi.virtual_size <= local_vdi.virtual_size
+                         && has_image_format image_format vdi
                        )
                        remote_vdis
                     )
@@ -371,7 +392,8 @@ module Copy = struct
               vdi_clone
           | None ->
               D.debug "Creating a blank remote VDI" ;
-              Remote.VDI.create dbg dest {local_vdi with sm_config= []}
+              Remote.VDI.create dbg dest
+                (with_image_format {local_vdi with sm_config= []} image_format)
         in
         let remote_copy =
           try
@@ -654,13 +676,10 @@ module MIRROR : SMAPIv2_MIRROR = struct
     let vdis = List.filter (fun vdi -> vdi.ty <> "cbt_metadata") vdis in
     let leaf_dp = SMAPI.DP.create dbg Uuidx.(to_string (make ())) in
     try
-      let vdi_info = {vdi_info with sm_config= [("base_mirror", id)]} in
       let vdi_info =
-        match image_format with
-        | "" ->
-            vdi_info
-        | fmt ->
-            add_to_sm_config vdi_info "image-format" fmt
+        with_image_format
+          {vdi_info with sm_config= [("base_mirror", id)]}
+          image_format
       in
       let leaf = SMAPI.VDI.create dbg sr vdi_info in
 
@@ -692,6 +711,7 @@ module MIRROR : SMAPIv2_MIRROR = struct
                      (fun vdi ->
                        vdi.content_id = content_id
                        && vdi.virtual_size <= vdi_info.virtual_size
+                       && has_image_format image_format vdi
                      )
                      vdis
                   )
@@ -726,19 +746,9 @@ module MIRROR : SMAPIv2_MIRROR = struct
                does not, and copy_into_vdi needs it to find the base *)
             SMAPI.VDI.set_content_id dbg sr vdi_clone.vdi vdi.content_id ;
             vdi_clone
-        | None -> (
+        | None ->
             D.debug "Creating a blank remote VDI" ;
-            D.debug "image_format is set to <%s>" image_format ;
-            match image_format with
-            | "" ->
-                SMAPI.VDI.create dbg sr vdi_info
-            | _ ->
-                SMAPI.VDI.create dbg sr
-                  {
-                    vdi_info with
-                    sm_config= ("type", image_format) :: vdi_info.sm_config
-                  }
-          )
+            SMAPI.VDI.create dbg sr vdi_info
       in
       D.debug "Parent disk content_id=%s" parent.content_id ;
       (* The state tracking here does not need to be changed, however, it will be

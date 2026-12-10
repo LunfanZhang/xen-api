@@ -46,6 +46,7 @@ module Copy : sig
     -> vm:Storage_interface.vm
     -> url:string
     -> dest:Storage_interface.sr
+    -> image_format:string
     -> verify_dest:bool
     -> Storage_interface.async_result_t option
 end
