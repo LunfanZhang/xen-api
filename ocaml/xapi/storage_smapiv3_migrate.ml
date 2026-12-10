@@ -224,9 +224,22 @@ let mirror_snapshot_into_existing_dest ~dbg ~task ~sr ~snapshot_vdi_uuid
       let mirror_key =
         Local.DATA.mirror dbg sr snapshot_vdi image_format copy_vm nbd_uri
       in
-      wait_for_mirror ~dbg ~task ~sr ~vdi:snapshot_vdi ~vm:copy_vm
-        ~error_msg:(Printf.sprintf "Snapshot %s mirror failed" snapshot_vdi_uuid)
-        mirror_key
+      (* A SMAPIv1 backend keeps the job until it is cancelled, and may wait
+         for a running one when the snapshot is deactivated: end it first,
+         whether or not the copy finished. *)
+      Fun.protect
+        ~finally:(fun () ->
+          if Storage_mux_reg.smapi_version_of_sr sr = SMAPIv1 then
+            D.log_and_ignore_exn (fun () ->
+                Local.DATA.cancel dbg sr snapshot_vdi copy_vm mirror_key
+            )
+        )
+        (fun () ->
+          wait_for_mirror ~dbg ~task ~sr ~vdi:snapshot_vdi ~vm:copy_vm
+            ~error_msg:
+              (Printf.sprintf "Snapshot %s mirror failed" snapshot_vdi_uuid)
+            mirror_key
+        )
     ) ;
 
   let dest_snapshot =

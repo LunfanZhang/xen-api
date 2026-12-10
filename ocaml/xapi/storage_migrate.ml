@@ -329,8 +329,11 @@ module MigrateLocal = struct
           let (module Migrate_Backend) =
             backend_of_mirror_kind (recorded_mirror_kind ~mirror_id:id ~sr)
           in
+          (* A failure already seen stays: its job may have been cancelled
+             since, and can no longer be asked. *)
           let failed =
-            Migrate_Backend.has_mirror_failed () ~dbg ~mirror_id:id ~sr
+            send_state.failed
+            || Migrate_Backend.has_mirror_failed () ~dbg ~mirror_id:id ~sr
           in
           send_state.failed <- failed ;
           failed
@@ -445,22 +448,32 @@ let post_deactivate_hook ~sr ~vdi ~dp:_ =
       in
       let (module Remote) = get_remote_backend r.url verify_dest in
       (* A SMAPIv1 backend finishes a live mirror when the source is
-         deactivated and keeps the result, so a mirror that failed at the
-         end is not finalised into an attachable VDI. A SMAPIv3 backend
-         cannot report once the domain is paused, so its mirror is
-         finalised as before. *)
+         deactivated and keeps the result until the job is cancelled. A
+         mirror that failed, or ended before it was in sync, is not
+         finalised into an attachable VDI. A SMAPIv3 backend cannot report
+         once the domain is paused, so its mirror is finalised as before. *)
       let final_failed =
         match r with
         | {State.Send_state.mirror_key= Some key; _}
-          when is_v1_backend_mirror ~sr r -> (
-          try
-            (Local.DATA.stat "Mirror-cleanup" sr vdi r.live_vm key)
-              .Storage_interface.Mirror.failed
-          with e ->
-            error "%s: cannot read the final state of mirror %s: %s"
-              __FUNCTION__ id (Printexc.to_string e) ;
-            true
-        )
+          when is_v1_backend_mirror ~sr r ->
+            let final () =
+              try
+                let {failed; complete; _} : Storage_interface.Mirror.status =
+                  Local.DATA.stat "Mirror-cleanup" sr vdi r.live_vm key
+                in
+                failed || not complete
+              with e ->
+                error "%s: cannot read the final state of mirror %s: %s"
+                  __FUNCTION__ id (Printexc.to_string e) ;
+                true
+            in
+            finally
+              (fun () -> r.failed || final ())
+              (fun () ->
+                log_and_ignore_exn (fun () ->
+                    Local.DATA.cancel "Mirror-cleanup" sr vdi r.live_vm key
+                )
+              )
         | _ ->
             false
       in
